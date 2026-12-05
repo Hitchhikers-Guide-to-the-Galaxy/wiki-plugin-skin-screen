@@ -1,0 +1,24 @@
+{
+  "name": "wiki-plugin-skin-screen",
+  "version": "0.1.0",
+  "description": "Screen skin for federated wiki: a wiki page drawn as a phone screen from its own layout, a data page and a theme page, with the engine's own widgets and named actions. A proof.",
+  "keywords": [
+    "wiki",
+    "federated wiki",
+    "plugin",
+    "skin",
+    "mobile",
+    "timebank"
+  ],
+  "author": "David Bovill",
+  "license": "MIT",
+  "private": true,
+  "files": [
+    "client"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Hitchhikers-Guide-to-the-Galaxy/wiki-plugin-skin-screen.git"
+  },
+  "homepage": "https://github.com/Hitchhikers-Guide-to-the-Galaxy/wiki-plugin-skin-screen#readme"
+}

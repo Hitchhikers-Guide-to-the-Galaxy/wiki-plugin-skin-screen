@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Screen</title>
+<!--
+  screen-engine — a wiki page drawn as a phone screen.
+
+    screen page  +  data page  +  theme page   =   the screen
+    (layout, slots)  (a ledger)   (css)
+
+  The three pages are ordinary federated wiki pages. The engine is the only
+  code: it ships the widgets and the named actions, cleans the layout it is
+  given, and keeps the read-back for itself. A page can arrange and style a
+  screen. It cannot bring script, and it cannot reach an action it did not
+  declare.
+
+  Address:  #/<screen-slug>   or the lineup form  #/view/<screen-slug>
+-->
+<style>
+  :root { color-scheme: light; --e-ink:#23201c; --e-muted:#6f675d; --e-line:#ddd5c8; --e-paper:#f1ece4; --e-card:#fff; --e-accent:#1f6f6b; --e-warn:#a2542c; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; color: var(--e-ink); background: var(--e-paper); }
+  #stage { height: 100dvh; display: flex; }
+  #phone { position: relative; flex: 1; min-width: 0; height: 100dvh; overflow: hidden; background: #fff; }
+  #screen { height: 100%; }   /* no display here: the theme's :host rule lays the screen out */
+  #about { display: none; }
+  #info { position: absolute; right: 8px; top: calc(8px + env(safe-area-inset-top)); z-index: 3; width: 44px; height: 44px; border-radius: 50%; border: 1px solid rgba(255,255,255,.55); background: rgba(35,32,28,.28); color: #fff; font: 600 17px/1 Georgia, serif; }
+  #about h2 { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: var(--e-muted); margin: 0 0 10px; }
+  #about dl { margin: 0; }
+  #about dt { font-size: 12px; color: var(--e-muted); margin-top: 12px; }
+  #about dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+  #about a { color: var(--e-accent); }
+  #about .sum { margin: 0 0 4px; font-size: 14px; }
+  #about .bad { color: var(--e-warn); }
+  #about .close { display: none; }
+
+  /* the engine's own sheet: read-back, why, messages. Page css cannot reach it. */
+  #veil { position: absolute; inset: 0; z-index: 5; background: rgba(35,32,28,.45); display: none; align-items: flex-end; }
+  #veil.on { display: flex; }
+  #sheet { width: 100%; max-height: 92%; overflow: auto; background: var(--e-card); border-radius: 18px 18px 0 0; padding: 18px 18px calc(18px + env(safe-area-inset-bottom)); }
+  #sheet h2 { margin: 0 0 2px; font-size: 18px; }
+  #sheet .lede { margin: 0 0 12px; color: var(--e-muted); font-size: 13px; }
+  #sheet .say { font-size: 17px; margin: 0 0 14px; }
+  #sheet dt { font-size: 12px; color: var(--e-muted); margin-top: 10px; }
+  #sheet dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+  #sheet code { font: 12px/1.4 ui-monospace, Menlo, monospace; background: var(--e-paper); border-radius: 6px; padding: 6px 8px; display: block; white-space: pre-wrap; }
+  #sheet .row { display: flex; gap: 10px; margin-top: 16px; }
+  #sheet button { flex: 1; min-height: 46px; border-radius: 10px; border: 1px solid var(--e-line); background: var(--e-card); font: inherit; font-weight: 600; color: var(--e-ink); }
+  #sheet button.go { background: var(--e-accent); border-color: var(--e-accent); color: #fff; }
+  #sheet button[disabled] { opacity: .45; }
+  #sheet .why { margin: 10px 0 0; font-size: 13px; }
+  #sheet .why button { all: unset; color: var(--e-accent); text-decoration: underline; cursor: pointer; }
+  #sheet .why p { margin: 6px 0 0; color: var(--e-muted); }
+  #toast { position: absolute; left: 12px; right: 12px; bottom: 84px; z-index: 6; background: var(--e-ink); color: #fff; border-radius: 10px; padding: 10px 12px; font-size: 14px; display: none; }
+  #toast.on { display: block; }
+
+  @media (max-width: 719px) {
+    #about.on { display: block; position: absolute; inset: 0; z-index: 7; background: var(--e-card); padding: 18px; overflow: auto; }
+    #about.on .close { display: block; margin: 18px 0 0; min-height: 44px; width: 100%; border-radius: 10px; border: 1px solid var(--e-line); background: var(--e-card); font: inherit; }
+  }
+  @media (min-width: 720px) {
+    #stage { align-items: center; justify-content: center; gap: 36px; padding: 24px; }
+    #phone { flex: none; width: 390px; height: min(800px, calc(100dvh - 48px)); border: 10px solid #1d1b19; border-radius: 40px; box-shadow: 0 10px 40px rgba(0,0,0,.22); }
+    #about { display: block; width: 320px; }
+    #info { display: none; }
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="phone">
+    <div id="screen"></div>
+    <button id="info" aria-label="About this screen">i</button>
+    <div id="toast" role="status"></div>
+    <div id="veil"><div id="sheet" role="dialog" aria-modal="true"></div></div>
+  </div>
+  <aside id="about" aria-label="About this screen"></aside>
+</div>
+
+<script>
+;(function () {
+  'use strict'
+
+  // What this engine is. A screen page names the code it was written for on
+  // its CODE line, as <repo>@<commit>; the engine only compares that with its
+  // own identity, it never fetches code. scripts/deploy.sh stamps the commit
+  // into the copy it installs; a copy that was not stamped, or was built from
+  // a tree with uncommitted changes, matches no CODE line and holds its actions.
+  var ENGINE = { name: 'screen-engine', version: '0.1.0', repo: 'https://github.com/Hitchhikers-Guide-to-the-Galaxy/wiki-plugin-skin-screen', commit: '__COMMIT__' }
+  var STAMPED = /^[0-9a-f]{40}$/.test(ENGINE.commit)
+
+  var $ = function (id) { return document.getElementById(id) }
+  var host = $('screen'), root = host.attachShadow({ mode: 'open' })
+  var model = null, manifest = null, state = {}, pages = {}
+
+  // ── small helpers ────────────────────────────────────────────────────────
+  function asSlug (title) { return String(title).replace(/\s/g, '-').replace(/[^A-Za-z0-9-]/g, '').toLowerCase() }
+  function el (tag, attrs, text) {
+    var e = document.createElement(tag)
+    for (var k in attrs || {}) e.setAttribute(k, attrs[k])
+    if (text != null) e.textContent = text
+    return e
+  }
+  function getJSON (path) {
+    return fetch(path, { credentials: 'same-origin' }).then(function (r) {
+      if (!r.ok) throw new Error(r.status + ' ' + path)
+      return r.json()
+    })
+  }
+  function page (slug) { return pages[slug] || (pages[slug] = getJSON('/' + slug + '.json')) }
+  function linkTitle (s) { var m = /\[\[([^\]]+)\]\]/.exec(s || ''); return m ? m[1] : String(s || '').trim() }
+  function wikiUrl (slug) { return '/view/' + slug }
+
+  function fmt (min) {
+    var a = Math.abs(Math.round(min)), h = Math.floor(a / 60), m = a % 60
+    if (!h) return m + ' min'
+    return h + ' h' + (m ? ' ' + m + ' min' : '')
+  }
+  function signed (min) { return (min > 0 ? '+' : min < 0 ? '−' : '') + fmt(min) }
+  function hoursText (min) { var h = Math.round(min / 60 * 100) / 100; return h + (h === 1 ? ' hour' : ' hours') }
+  var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+  function longDate (iso) { var p = String(iso).split('-'); return p.length === 3 ? (+p[2]) + ' ' + MONTHS[+p[1] - 1] + ' ' + p[0] : iso }
+  function shortDate (iso) { var p = String(iso).split('-'); return p.length === 3 ? (+p[2]) + ' ' + MONTHS[+p[1] - 1].slice(0, 3) : iso }
+  function today () { var d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') }
+
+  // ── the manifest: the code item that begins SCREEN ───────────────────────
+  function readManifest (pg) {
+    var codes = (pg.story || []).filter(function (i) { return i.type === 'code' })
+    var m = codes.filter(function (i) { return /^SCREEN\b/.test(i.text || '') })[0]
+    if (!m) return null
+    var out = { title: pg.title, actions: [], template: '' }
+    m.text.split('\n').forEach(function (line) {
+      var w = /^([A-Z]+)\s*(.*)$/.exec(line.trim()); if (!w) return
+      var key = w[1], rest = w[2].trim()
+      if (key === 'TITLE') out.title = rest
+      else if (key === 'DATA') out.data = linkTitle(rest)
+      else if (key === 'THEME') out.theme = linkTitle(rest)
+      else if (key === 'ACTION') out.actions.push(rest)
+      else if (key === 'CODE') out.code = rest
+    })
+    out.template = codes.filter(function (i) { return /^\s*</.test(i.text || '') }).map(function (i) { return i.text }).join('\n')
+    return out
+  }
+  // Does the page's CODE line name this engine?
+  function codeCheck (line) {
+    if (!line) return { ok: false, text: 'none named', why: 'This screen page has no CODE line, so it does not say which code it was written for.' }
+    var mine = ENGINE.repo + '@' + (STAMPED ? ENGINE.commit.slice(0, 12) : 'no commit')
+    var m = /^(\S+?)(?:\.git)?@([0-9a-f]{7,40})$/.exec(line)
+    // the page may shorten the commit to seven or more characters
+    if (STAMPED && m && m[1] === ENGINE.repo && ENGINE.commit.indexOf(m[2]) === 0) return { ok: true, text: line }
+    if (!STAMPED) return { ok: false, text: line, why: 'This copy of the engine carries no commit' + (/-dirty$/.test(ENGINE.commit) ? ', because it was installed from a tree with uncommitted changes' : '') + ', so it cannot be matched to the CODE line. The screen is drawn, but its actions are held.' }
+    return { ok: false, text: line, why: 'This screen page was written for “' + line + '”. This is “' + mine + '”. It is drawn, but its actions are held until the two agree.' }
+  }
+
+  // ── the data: a ledger page and its period pages, as the timebank plugin reads them ──
+  var LINE = /^(\d{4}-\d{2}-\d{2})\s+(.+)\s+(for|to|from|by)\s+(\[\[[^\]]+\]\]|\[https?:\/\/\S+\s+[^\]]+\])\s*:\s*([\d.]+)\s*(hours?|hrs?|h|minutes?|mins?|m)\s*$/i
+  function label (s) {
+    var m = /^\[\[([^\]]+)\]\]$/.exec(s) || /^\[https?:\/\/\S+\s+([^\]]+)\]$/.exec(s)
+    return m ? m[1] : s
+  }
+  function readLedger (title) {
+    var slug = asSlug(title)
+    return Promise.all([page(slug), getJSON('/system/sitemap.json'), page('about').catch(function () { return null })]).then(function (r) {
+      var sitemap = r[1], about = r[2]
+      var owner = title.replace(/[’']s Ledger$/, '')
+      if (about) (about.story || []).forEach(function (i) {
+        var m = i.type === 'code' && /owner:\s*\{[^}]*name:\s*([^,}]+)/.exec(i.text || '')
+        if (m) owner = m[1].trim()
+      })
+      var periods = sitemap.filter(function (p) { return p.slug.indexOf(slug + '-') === 0 && /-\d{4}-\d{2}$/.test(p.slug) })
+      return Promise.all(periods.map(function (p) { return page(p.slug) })).then(function (list) {
+        var entries = [], people = {}
+        list.forEach(function (pg) {
+          (pg.story || []).forEach(function (i) {
+            if (i.type !== 'timebank') return
+            String(i.text || '').split('\n').forEach(function (line) {
+              var m = LINE.exec(line.trim()); if (!m) return
+              var min = parseFloat(m[5]) * (/^m/i.test(m[6]) ? 1 : 60)
+              var gave = /^(for|to)$/i.test(m[3])
+              var ledger = label(m[4]), who = ledger.replace(/[’']s Ledger$/, '')
+              people[who] = { name: who, ledger: ledger, link: m[4] }
+              entries.push({ date: shortDate(m[1]), iso: m[1], what: label(m[2]), who: who, direction: gave ? 'for' : 'from',
+                sign: gave ? 'gave' : 'received', amount: (gave ? '+' : '−') + fmt(min), minutes: gave ? min : -min })
+            })
+          })
+        })
+        entries.sort(function (a, b) { return a.iso < b.iso ? 1 : a.iso > b.iso ? -1 : 0 })
+        var given = 0, received = 0
+        entries.forEach(function (e) { if (e.minutes > 0) given += e.minutes; else received -= e.minutes })
+        return {
+          site: location.host, ledger: { title: title, slug: slug },
+          owner: { name: owner },
+          balance: { net: signed(given - received), given: fmt(given), received: fmt(received), minutes: given - received },
+          people: Object.keys(people).sort().map(function (k) { return people[k] }),
+          recent: entries.slice(0, 6), entries: entries, periods: periods.length
+        }
+      })
+    })
+  }
+
+  // ── the layout: copied through an allow-list, never inserted as written ──
+  var TAGS = 'div section header footer main nav h1 h2 h3 p span strong em small ul ol li label button input textarea hr br'.split(' ')
+  var ATTRS = 'placeholder aria-label data-field data-widget data-from data-step data-min data-max data-value data-action data-open rows'.split(' ')
+  var TYPES = ['text', 'date', 'number']
+  function look (scope, path) {
+    return path.split('.').reduce(function (o, k) { return o == null ? o : o[k] }, scope)
+  }
+  function fill (text, scope) {
+    return String(text).replace(/\{\{\s*([\w.]+)\s*\}\}/g, function (m, path) { var v = look(scope, path); return v == null || typeof v === 'object' ? '' : v })
+  }
+  function build (src, scope, into) {
+    Array.prototype.forEach.call(src.childNodes, function (n) {
+      if (n.nodeType === 3) { into.appendChild(document.createTextNode(fill(n.nodeValue, scope))); return }
+      if (n.nodeType !== 1) return
+      var tag = n.tagName.toLowerCase()
+      if (tag === 'template' && n.hasAttribute('data-each')) {
+        var list = look(scope, n.getAttribute('data-each')) || []
+        list.forEach(function (item) { build(n.content, Object.assign(Object.create(scope), item), into) })
+        return
+      }
+      if (TAGS.indexOf(tag) < 0) return                       // script, style, img, iframe, a … dropped with their children
+      var e = document.createElement(tag)
+      if (n.hasAttribute('class')) e.className = fill(n.getAttribute('class'), scope).replace(/[^\w\- ]/g, '')
+      ATTRS.forEach(function (a) { if (n.hasAttribute(a)) e.setAttribute(a, fill(n.getAttribute(a), scope)) })
+      if (tag === 'input') e.type = TYPES.indexOf(n.getAttribute('type')) >= 0 ? n.getAttribute('type') : 'text'
+      if (tag === 'button') e.type = 'button'
+      build(n, scope, e)
+      into.appendChild(e)
+    })
+  }
+
+  // ── widgets and fields: the engine's, placed by the layout ───────────────
+  function wire (dom) {
+    dom.querySelectorAll('[data-widget="choice"]').forEach(function (box) {
+      var field = box.getAttribute('data-field'), list = look(model, box.getAttribute('data-from') || '') || []
+      function draw () {
+        box.textContent = ''
+        if (!list.length) box.appendChild(el('p', { class: 'empty' }, 'Nobody on this ledger yet.'))
+        list.forEach(function (item) {
+          var b = el('button', { type: 'button', class: 'chip', 'aria-pressed': String(state[field] === item) }, item.name)
+          b.addEventListener('click', function () { state[field] = item; draw() })
+          box.appendChild(b)
+        })
+      }
+      draw()
+    })
+    dom.querySelectorAll('[data-widget="stepper"]').forEach(function (box) {
+      var field = box.getAttribute('data-field')
+      var step = +box.getAttribute('data-step') || 15, min = +box.getAttribute('data-min') || step, max = +box.getAttribute('data-max') || 2520
+      if (state[field] == null) state[field] = +box.getAttribute('data-value') || min
+      var less = el('button', { type: 'button', class: 'step', 'aria-label': 'Less' }, '−')
+      var out = el('span', { class: 'value', 'aria-live': 'polite' })
+      var more = el('button', { type: 'button', class: 'step', 'aria-label': 'More' }, '+')
+      function draw () { out.textContent = fmt(state[field]); less.disabled = state[field] <= min; more.disabled = state[field] >= max }
+      less.addEventListener('click', function () { state[field] = Math.max(min, state[field] - step); draw() })
+      more.addEventListener('click', function () { state[field] = Math.min(max, state[field] + step); draw() })
+      box.textContent = ''; box.appendChild(less); box.appendChild(out); box.appendChild(more); draw()
+    })
+    dom.querySelectorAll('input[data-field], textarea[data-field]').forEach(function (inp) {
+      var field = inp.getAttribute('data-field')
+      if (state[field] == null) state[field] = inp.type === 'date' ? today() : ''
+      inp.value = state[field]
+      inp.addEventListener('input', function () { state[field] = inp.value })
+    })
+    dom.querySelectorAll('[data-open]').forEach(function (b) {
+      var slug = asSlug(b.getAttribute('data-open'))
+      if (slug === current()) b.setAttribute('aria-current', 'page')
+      b.addEventListener('click', function () { location.hash = '#/' + slug })
+    })
+    dom.querySelectorAll('[data-action]').forEach(function (b) {
+      var name = b.getAttribute('data-action'), why = null
+      if (!ACTIONS[name]) why = 'This engine has no action called “' + name + '”.'
+      else if (manifest.actions.indexOf(name) < 0) why = 'The screen page does not declare ACTION ' + name + ', so the button is not allowed to ask for it.'
+      else if (!manifest.check.ok) why = manifest.check.why
+      b.addEventListener('click', function () { if (why) sheetWhy('This button is held', why); else ACTIONS[name]() })
+      if (why) b.classList.add('held')
+    })
+  }
+
+  // ── named actions: all the code a screen can reach ───────────────────────
+  var ACTIONS = {
+    // A thank-you is recorded by the receiver. This reads back exactly what
+    // would be written. It writes nothing.
+    thank: function () {
+      var who = state.who, what = String(state.what || '').trim().replace(/[.\s]+$/, ''), min = state.minutes, when = state.when
+      if (!who) return toast('Choose who helped you.')
+      if (!what) return toast('Say what it was for.')
+      if (!(min >= 15 && min <= 2520 && min % 15 === 0)) return toast('The time moves in quarter hours, up to 42 hours.')
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(when || '')) return toast('Choose the day.')
+      var me = model.owner.name
+      var title = what.charAt(0).toUpperCase() + what.slice(1) + ' from ' + who.name
+      var period = model.ledger.title + ' ' + when.slice(0, 7)
+      var line = when + ' [[' + title + ']] from ' + who.link + ': ' + hoursText(min)
+      var after = model.balance.minutes - min
+      var s = $('sheet'); s.textContent = ''
+      s.appendChild(el('h2', null, 'Read back'))
+      s.appendChild(el('p', { class: 'lede' }, 'Nothing is written yet.'))
+      s.appendChild(el('p', { class: 'say' }, me + ' thanks ' + who.name + ' for ' + what + ': ' + fmt(min) + ', on ' + longDate(when) + '.'))
+      var dl = el('dl')
+      function pair (k, v, code) { dl.appendChild(el('dt', null, k)); var dd = el('dd'); dd.appendChild(code ? el('code', null, v) : document.createTextNode(v)); dl.appendChild(dd) }
+      pair('A new page on ' + model.site, title)
+      pair('A line in ' + period, line, true)
+      pair(me + '’s balance', signed(model.balance.minutes) + '  →  ' + signed(after))
+      s.appendChild(dl)
+      var row = el('div', { class: 'row' })
+      var back = el('button', { type: 'button' }, 'Change it'); back.addEventListener('click', closeSheet)
+      var go = el('button', { type: 'button', class: 'go', disabled: '' }, 'Write it')
+      row.appendChild(back); row.appendChild(go); s.appendChild(row)
+      var why = el('div', { class: 'why' }), ask = el('button', { type: 'button' }, 'Why can’t I write it?')
+      ask.addEventListener('click', function () {
+        if (!why.querySelector('p')) why.appendChild(el('p', null, 'This is a proof of the screen, not of the ledger. Writing a thank-you needs the signer, which is not built. Until it is, the engine stops at the read-back.'))
+      })
+      why.appendChild(ask); s.appendChild(why)
+      $('veil').classList.add('on'); back.focus()
+    }
+  }
+
+  // ── the engine's own surfaces ────────────────────────────────────────────
+  var toastTimer
+  function toast (text) { var t = $('toast'); t.textContent = text; t.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.classList.remove('on') }, 2600) }
+  function closeSheet () { $('veil').classList.remove('on') }
+  function sheetWhy (title, text) {
+    var s = $('sheet'); s.textContent = ''
+    s.appendChild(el('h2', null, title)); s.appendChild(el('p', { class: 'say' }, text))
+    var row = el('div', { class: 'row' }), ok = el('button', { type: 'button' }, 'Close'); ok.addEventListener('click', closeSheet)
+    row.appendChild(ok); s.appendChild(row); $('veil').classList.add('on'); ok.focus()
+  }
+  $('veil').addEventListener('click', function (e) { if (e.target === $('veil')) closeSheet() })
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { closeSheet(); $('about').classList.remove('on') } })
+  $('info').addEventListener('click', function () { $('about').classList.add('on') })
+
+  function about (slug, rows, sum) {
+    var a = $('about'); a.textContent = ''
+    a.appendChild(el('h2', null, 'This screen is'))
+    a.appendChild(el('p', { class: 'sum' }, sum))
+    var dl = el('dl')
+    rows.forEach(function (r) {
+      dl.appendChild(el('dt', null, r[0]))
+      var dd = el('dd', r[3] ? { class: 'bad' } : null)
+      if (r[2]) { var link = el('a', { href: r[2], target: '_blank', rel: 'noopener' }, r[1]); dd.appendChild(link) } else dd.textContent = r[1]
+      dl.appendChild(dd)
+    })
+    a.appendChild(dl)
+    var c = el('button', { type: 'button', class: 'close' }, 'Close'); c.addEventListener('click', function () { a.classList.remove('on') }); a.appendChild(c)
+  }
+
+  // A plain card in the engine's own style, for a page that is not a screen.
+  function plain (title, text, slug) {
+    root.textContent = ''
+    var box = el('div', { style: 'font:16px/1.45 -apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;color:#23201c;padding:28px 20px' })
+    box.appendChild(el('h1', { style: 'font-size:20px;margin:0 0 8px' }, title))
+    box.appendChild(el('p', { style: 'margin:0 0 16px;color:#6f675d' }, text))
+    if (slug) box.appendChild(el('a', { href: wikiUrl(slug), target: '_blank', rel: 'noopener', style: 'color:#1f6f6b' }, 'Open the wiki page'))
+    var back = el('button', { type: 'button', style: 'display:block;margin-top:20px;min-height:44px;padding:0 16px;border-radius:10px;border:1px solid #ddd5c8;background:#fff;font:inherit' }, 'Back')
+    back.addEventListener('click', function () { history.back() }); box.appendChild(back)
+    root.appendChild(box)
+    about(slug, [['Screen page', slug || 'none', slug ? wikiUrl(slug) : null]], 'not a screen yet.')
+  }
+
+  // ── draw ─────────────────────────────────────────────────────────────────
+  function current () {
+    var parts = location.hash.replace(/^#\/?/, '').replace(/[?#].*$/, '').split('/').filter(Boolean)
+    return parts.length ? parts[parts.length - 1] : ''
+  }
+  function draw () {
+    var slug = current(); closeSheet(); state = {}
+    if (!slug) return plain('No screen named', 'Add a screen page to the address, for example #/timebank-app-home.')
+    page(slug).then(function (pg) {
+      manifest = readManifest(pg)
+      if (!manifest) return plain(pg.title, 'This page has no Screen section yet, so there is nothing to draw.', slug)
+      if (!manifest.data) return plain(pg.title, 'The SCREEN lines do not name a DATA page.', slug)
+      manifest.check = codeCheck(manifest.code)
+      var themeSlug = manifest.theme ? asSlug(manifest.theme) : null
+      return Promise.all([readLedger(manifest.data), themeSlug ? page(themeSlug).catch(function () { return null }) : null]).then(function (r) {
+        model = r[0]; model.today = today()
+        var css = r[1] ? (r[1].story || []).filter(function (i) { return i.type === 'code' }).map(function (i) { return i.text }).join('\n') : ''
+        var doc = new DOMParser().parseFromString('<body>' + manifest.template + '</body>', 'text/html')
+        root.textContent = ''
+        var style = document.createElement('style'); style.textContent = css; root.appendChild(style)
+        build(doc.body, model, root); wire(root)
+        document.title = manifest.title + ' · ' + model.owner.name
+        about(slug, [
+          ['Screen page: the layout', pg.title, wikiUrl(slug)],
+          ['Data page: ' + model.entries.length + ' lines in ' + model.periods + ' period pages', model.ledger.title, wikiUrl(model.ledger.slug)],
+          ['Theme page: the look', manifest.theme ? manifest.theme + (r[1] ? '' : ' (not found)') : 'none', themeSlug ? wikiUrl(themeSlug) : null, manifest.theme && !r[1]],
+          ['Actions it may ask for', manifest.actions.join(', ') || 'none'],
+          ['Code it was written for', manifest.check.text + (manifest.check.ok ? ' ✓' : ' ✕'), null, !manifest.check.ok],
+          ['Code running', ENGINE.name + ' ' + ENGINE.version + ' at ' + (STAMPED ? ENGINE.commit.slice(0, 12) : 'no commit'), STAMPED ? ENGINE.repo + '/commit/' + ENGINE.commit : ENGINE.repo, !STAMPED]
+        ], 'three wiki pages and one engine.')
+      })
+    }).catch(function (e) {
+      if (String(e.message).indexOf('404 /' + slug + '.json') === 0) plain('Not on this site', 'There is no page called “' + slug + '” on ' + location.host + '.', null)
+      else plain('Could not draw this screen', String(e.message || e), slug)
+      console.error('[screen-engine]', e)
+    })
+  }
+  window.addEventListener('hashchange', draw)
+  draw()
+})()
+</script>
+</body>
+</html>

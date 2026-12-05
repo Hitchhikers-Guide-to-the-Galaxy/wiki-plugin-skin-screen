@@ -1,0 +1,7 @@
+{
+  "id": "screen",
+  "label": "Screen",
+  "entry": "skin.html",
+  "trust": "guest",
+  "about": "A wiki page drawn as a phone screen: the page's layout, a data page and a theme page, with the engine's own widgets and named actions."
+}
